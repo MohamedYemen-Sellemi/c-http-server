@@ -42,7 +42,20 @@ int main()
   printf("Press Ctrl+c to stop\n");
   while (1)
   {
-    sleep(1);
+    int client_fd = accept(socket_fd, NULL, NULL);
+    if (client_fd < 0){
+      perror("accept failed");
+      continue;
+    }
+    printf("-- client accepted --\n");
+    char buffer[4096];
+    ssize_t bytes_read = read(client_fd, buffer, sizeof(buffer) - 1);
+    if (bytes_read > 0)
+    {
+      buffer[bytes_read] = '\0';
+      printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
+    }
+    close(client_fd);
   }
   close(socket_fd);
   return 0;
