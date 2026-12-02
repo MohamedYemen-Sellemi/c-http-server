@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <string.h>
 
 #define port 8081
 
@@ -54,6 +55,12 @@ int main()
     {
       buffer[bytes_read] = '\0';
       printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
+    }
+    const char *response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nHello World\n";
+    ssize_t bytes_written = write(client_fd, response, strlen(response));
+    if (bytes_written < 0)
+    {
+      perror("write failed");
     }
     close(client_fd);
   }
