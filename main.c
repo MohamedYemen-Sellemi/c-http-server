@@ -54,13 +54,56 @@ int main()
     if (bytes_read > 0)
     {
       buffer[bytes_read] = '\0';
+      char method[16];
+      char path[256];
+      char version[16];
+      if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
+      {
+        printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
+      }
+      else
+      {
+        fprintf(stderr, "failed to get method, path and version\n");
+        close(client_fd);
+        continue;
+      }
       printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
-    }
-    const char *response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 12\r\nConnection: close\r\n\r\nHello World\n";
-    ssize_t bytes_written = write(client_fd, response, strlen(response));
-    if (bytes_written < 0)
-    {
-      perror("write failed");
+      const char *response;
+      if (strcmp(path, "/") == 0)
+      {
+        response = 
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/plain\r\n"
+          "Content-Length: 10\r\n"
+          "Connection: close\r\n"
+          "\r\n"
+          "home page\n";
+      }
+      else if(strcmp("/about", path) == 0)
+      {
+        response = 
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/plain\r\n"
+          "Content-Length: 11\r\n"
+          "Connection: close\r\n"
+          "\r\n"
+          "about page\n";
+      }
+      else
+      {
+        response = 
+          "HTTP/1.1 404 Not Found\r\n"
+          "Content-Type: text/plain\r\n"
+          "Content-Length: 10\r\n"
+          "Connection: close\r\n"
+          "\r\n"
+          "not found\n";
+      }
+      ssize_t bytes_written = write(client_fd, response, strlen(response));
+      if (bytes_written < 0)
+      {
+        perror("write failed");
+      }
     }
     close(client_fd);
   }
