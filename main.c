@@ -4,6 +4,8 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #define port 8081
 
@@ -34,6 +36,89 @@ void send_response (int client_fd, const char *status, const char *content_type,
   {
     perror("body write failed");
   }
+}
+
+const char *get_content_type(const char *path)
+{
+  const char *extension = strrchr(path, '.');
+  if (extension == NULL) return "application/octet-stream";
+  if (strcmp(extension, ".html") == 0) return "text/html";
+  if (strcmp(extension, ".css") == 0) return "text/css";
+  if (strcmp(extension, ".js") == 0) return "application/javascript";
+  if (strcmp(extension, ".png") == 0) return "image/png";
+  if (strcmp(extension, ".jpg") == 0) return "image/jpeg";
+  if (strcmp(extension, ".txt") == 0) return "text/plain";
+
+  return "application/octet-stream";
+}
+
+void serve_file(int client_fd, const char *path)
+{
+  char file_path[512];
+  if (strcmp(path, "/") == 0)
+  {
+    snprintf(file_path, sizeof(file_path), "public/index.html");
+  }
+  else if (strcmp(path, "/about") == 0)
+  {
+    snprintf(file_path, sizeof(file_path), "public/about.html");
+  }
+  else
+  {
+    snprintf(file_path, sizeof(file_path), "public%s", path);
+  }
+
+  int file_fd = open(file_path, O_RDONLY);
+  if (file_fd < 0)
+  {
+    send_response(client_fd, "404 Not Found", "text/plain", "404 not found\n");
+    return;
+  }
+
+  struct stat st;
+  if (fstat(file_fd, &st) < 0 || !S_ISREG(st.st_mode))
+  {
+    close(file_fd);
+    send_response(client_fd, "404 Not Found", "text/plain", "404 not found\n");
+    return;
+  }
+
+  char header[512];
+  int header_len = snprintf(header, sizeof(header), 
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Type: %s\r\n"
+    "Content-Length: %lld\r\n"
+    "Connection: close\r\n"
+    "\r\n",
+    get_content_type(file_path),
+    (long long)st.st_size
+  );
+
+  if(header_len < 0 || (size_t)header_len >= sizeof(header))
+  {
+    close(file_fd);
+    fprintf(stderr, "Header buffer overflow\n");
+    return;
+  }
+
+  if (write(client_fd, header, header_len) < 0)
+  {
+    perror("failed to write header");
+    close(file_fd);
+    return;
+  }
+
+  char file_buf[4096];
+  ssize_t bytes_read;
+  while ((bytes_read = read(file_fd, file_buf, sizeof(file_buf))) > 0)
+  {
+    if (write(client_fd, file_buf, bytes_read) < 0)
+    {
+      fprintf(stderr, "failed to write on body\n");
+      break;
+    }
+  }
+  close(file_fd);
 }
 
 int main()
@@ -112,18 +197,7 @@ int main()
         close(client_fd);
         continue;
       }
-      if (strcmp(path, "/") == 0)
-      {
-        send_response(client_fd, "200 OK", "text/plain", "home page\n");
-      }
-      else if(strcmp("/about", path) == 0)
-      {
-        send_response(client_fd, "200 OK", "text/plain", "about page\n");
-      }
-      else
-      {
-        send_response(client_fd, "404 Not Found", "text/plain", "not found\n");
-      } 
+      serve_file(client_fd, path);
     }
     close(client_fd);
   }

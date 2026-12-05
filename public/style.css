@@ -1,0 +1,39 @@
+body
+{
+  background-color: rgb(194, 215, 217);
+  font-family: monospace;
+  font-size: 18px;
+  padding: 12px;
+}
+div
+{
+  display: flex;
+}
+main
+{
+  width: 70%;
+}
+aside
+{
+  width: 30%;
+  background-color: rgb(130, 172, 185);
+  border-radius: 12px;
+  padding: 15px;
+}
+ul li
+{
+  list-style: none;
+  display: inline-block;
+  margin-left: 25%;
+}
+a
+{
+  text-decoration: none;
+  font-size: 32px;
+}
+iframe
+{
+  width: 100%;
+  height: 100%;
+  border: 1px solid black;
+}
