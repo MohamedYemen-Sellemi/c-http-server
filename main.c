@@ -6,6 +6,8 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <signal.h>
+#include <errno.h>
 
 #define port 8081
 
@@ -121,6 +123,13 @@ void serve_file(int client_fd, const char *path)
   close(file_fd);
 }
 
+static volatile sig_atomic_t keep_running = 1;
+void handle_sigint(int sig)
+{
+  (void)sig;
+  keep_running = 0;
+}
+
 int main()
 {
   int socket_fd;
@@ -155,10 +164,27 @@ int main()
   }
   printf("listening on http://127.0.0.1:%d\n", port);
   printf("Press Ctrl+c to stop\n");
-  while (1)
+
+  signal(SIGPIPE, SIG_IGN);
+  struct sigaction sa = {0};
+  sa.sa_handler = handle_sigint;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  if (sigaction(SIGINT, &sa, NULL) < 0)
+  {
+    perror("sigaction failed");
+    close(socket_fd);
+    exit(EXIT_FAILURE);
+  }
+
+  while (keep_running)
   {
     int client_fd = accept(socket_fd, NULL, NULL);
     if (client_fd < 0){
+      if (errno == EINTR)
+      {
+        break;
+      }
       perror("accept failed");
       continue;
     }
@@ -201,6 +227,7 @@ int main()
     }
     close(client_fd);
   }
+  printf("server shutting down cleanly\n");
   close(socket_fd);
   return 0;
 }
