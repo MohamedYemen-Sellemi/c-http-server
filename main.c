@@ -11,6 +11,55 @@
 
 #define port 8081
 
+ssize_t write_all(int fd, const void *buf, size_t len)
+{
+  const char *ptr = (const char *)buf;
+  size_t total_written = 0;
+  while (total_written < len)
+  {
+    ssize_t n = write(fd, ptr + total_written, len - total_written);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+      {
+        continue;
+      }
+      return -1;
+    }
+    total_written += (size_t)n;
+  }
+  return (ssize_t)total_written;
+}
+
+ssize_t read_request(int client_fd, char *buffer, size_t max_len)
+{
+  size_t total_read = 0;
+
+  while (total_read < max_len - 1)
+  {
+    ssize_t n = read(client_fd, buffer + total_read, max_len - 1 - total_read);
+    if (n < 0)
+    {
+      if (errno == EINTR)
+      {
+        continue;
+      }
+      return -1; 
+    }
+    if (n == 0)
+    {
+      break;
+    }
+    total_read += (size_t)n;
+    buffer[total_read] = '\0';
+    if (strstr(buffer, "\r\n\r\n") != NULL)
+    {
+      break;
+    }
+  }
+  return (ssize_t)total_read;
+}
+
 void send_response (int client_fd, const char *status, const char *content_type, const char *body)
 {
   char header[512];
@@ -30,11 +79,12 @@ void send_response (int client_fd, const char *status, const char *content_type,
     fprintf(stderr, "buffer overflow of header\n");
     return;
   }
-  if (write(client_fd, header, header_len) < 0)
+  if (write_all(client_fd, header, header_len) < 0)
   {
     perror("header write failed");
+    return;
   }
-  if (write(client_fd, body, body_len) < 0)
+  if (write_all(client_fd, body, body_len) < 0)
   {
     perror("body write failed");
   }
@@ -103,7 +153,7 @@ void serve_file(int client_fd, const char *path)
     return;
   }
 
-  if (write(client_fd, header, header_len) < 0)
+  if (write_all(client_fd, header, header_len) < 0)
   {
     perror("failed to write header");
     close(file_fd);
@@ -114,7 +164,7 @@ void serve_file(int client_fd, const char *path)
   ssize_t bytes_read;
   while ((bytes_read = read(file_fd, file_buf, sizeof(file_buf))) > 0)
   {
-    if (write(client_fd, file_buf, bytes_read) < 0)
+    if (write_all(client_fd, file_buf, bytes_read) < 0)
     {
       fprintf(stderr, "failed to write on body\n");
       break;
@@ -190,7 +240,7 @@ int main()
     }
     printf("-- client accepted --\n");
     char buffer[4096];
-    ssize_t bytes_read = read(client_fd, buffer, sizeof(buffer) - 1);
+    ssize_t bytes_read = read_request(client_fd, buffer, sizeof(buffer));
     if (bytes_read > 0)
     {
       buffer[bytes_read] = '\0';
