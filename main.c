@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <errno.h>
+#include <ctype.h>
 
 #define port 8081
 
@@ -104,7 +105,7 @@ const char *get_content_type(const char *path)
   return "application/octet-stream";
 }
 
-void serve_file(int client_fd, const char *path)
+void serve_file(int client_fd, const char *path, int send_body)
 {
   char file_path[512];
   if (strcmp(path, "/") == 0)
@@ -160,6 +161,12 @@ void serve_file(int client_fd, const char *path)
     return;
   }
 
+  if (!send_body)
+  {
+    close(file_fd);
+    return;
+  }
+
   char file_buf[4096];
   ssize_t bytes_read;
   while ((bytes_read = read(file_fd, file_buf, sizeof(file_buf))) > 0)
@@ -178,6 +185,34 @@ void handle_sigint(int sig)
 {
   (void)sig;
   keep_running = 0;
+}
+
+int hex_val(char c)
+{
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+void url_decode(char *str)
+{
+  char *src = str;
+  char *dst = str;
+  while (*src)
+  {
+    if (*src == '%' && isxdigit((unsigned char)*(src + 1)) && isxdigit((unsigned char)*(src + 2)))
+    {
+      int high = hex_val(*(src + 1));
+      int low = hex_val(*(src + 2));
+      *dst++ = (char)((high << 4) | low);
+      src += 3;
+    }
+    else
+    {
+      *dst++ = *src++;
+    }
+  }
+  *dst = '\0';
 }
 
 int main()
@@ -248,6 +283,7 @@ int main()
       char method[16];
       char path[256];
       char version[16];
+      
       if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
       {
         printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
@@ -259,9 +295,16 @@ int main()
         close(client_fd);
         continue;
       }
-      if (strcmp(method, "GET") != 0)
+      char *query = strchr(path, '?');
+      if (query != NULL)
       {
-        fprintf(stderr, "method is not GET\n");
+        *query = '\0';
+      }
+      url_decode(path);
+      int is_head = (strcmp(method, "HEAD") == 0);
+      if (strcmp(method, "GET") != 0 && !is_head)
+      {
+        fprintf(stderr, "method is not GET or HEAD\n");
         send_response(client_fd, "405 Method Not Allowed", "text/plain", "only GET method is allowed\n");
         close(client_fd);
         continue;
@@ -273,7 +316,7 @@ int main()
         close(client_fd);
         continue;
       }
-      serve_file(client_fd, path);
+      serve_file(client_fd, path, !is_head);
     }
     close(client_fd);
   }
