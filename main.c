@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <errno.h>
 #include <ctype.h>
+#include <pthread.h>
 
 #define port 8081
 
@@ -215,6 +216,59 @@ void url_decode(char *str)
   *dst = '\0';
 }
 
+void *handle_client(void *arg)
+{
+  int client_fd = *(int *)arg;
+  free(arg);
+  printf("-- client accepted --\n");
+  char buffer[4096];
+  ssize_t bytes_read = read_request(client_fd, buffer, sizeof(buffer));
+  if (bytes_read > 0)
+  {
+    buffer[bytes_read] = '\0';
+    printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
+    char method[16];
+    char path[256];
+    char version[16];
+    
+    if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
+    {
+      printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
+    }
+    else
+    {
+      fprintf(stderr, "malformed http request\n");
+      send_response(client_fd, "400 Bad Request", "text/plain", "Malformed request\n");
+      close(client_fd);
+      return NULL;
+    }
+    char *query = strchr(path, '?');
+    if (query != NULL)
+    {
+      *query = '\0';
+    }
+    url_decode(path);
+    int is_head = (strcmp(method, "HEAD") == 0);
+    if (strcmp(method, "GET") != 0 && !is_head)
+    {
+      fprintf(stderr, "method is not GET or HEAD\n");
+      send_response(client_fd, "405 Method Not Allowed", "text/plain", "only GET method is allowed\n");
+      close(client_fd);
+      return NULL;
+    }
+    if (strstr(path, "..") != NULL || path[0] != '/')
+    {
+      fprintf(stderr, "forbidden request\n");
+      send_response(client_fd, "403 Forbidden", "text/plain", "forbidden\n");
+      close(client_fd);
+      return NULL;
+    }
+    serve_file(client_fd, path, !is_head);
+  }
+  close(client_fd);
+  return NULL;
+}
+
 int main()
 {
   int socket_fd;
@@ -273,52 +327,25 @@ int main()
       perror("accept failed");
       continue;
     }
-    printf("-- client accepted --\n");
-    char buffer[4096];
-    ssize_t bytes_read = read_request(client_fd, buffer, sizeof(buffer));
-    if (bytes_read > 0)
+
+    int *pclient = malloc(sizeof(int));
+    if (pclient == NULL)
     {
-      buffer[bytes_read] = '\0';
-      printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
-      char method[16];
-      char path[256];
-      char version[16];
-      
-      if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
-      {
-        printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
-      }
-      else
-      {
-        fprintf(stderr, "malformed http request\n");
-        send_response(client_fd, "400 Bad Request", "text/plain", "Malformed request\n");
-        close(client_fd);
-        continue;
-      }
-      char *query = strchr(path, '?');
-      if (query != NULL)
-      {
-        *query = '\0';
-      }
-      url_decode(path);
-      int is_head = (strcmp(method, "HEAD") == 0);
-      if (strcmp(method, "GET") != 0 && !is_head)
-      {
-        fprintf(stderr, "method is not GET or HEAD\n");
-        send_response(client_fd, "405 Method Not Allowed", "text/plain", "only GET method is allowed\n");
-        close(client_fd);
-        continue;
-      }
-      if (strstr(path, "..") != NULL || path[0] != '/')
-      {
-        fprintf(stderr, "forbidden request\n");
-        send_response(client_fd, "403 Forbidden", "text/plain", "forbidden\n");
-        close(client_fd);
-        continue;
-      }
-      serve_file(client_fd, path, !is_head);
+      perror("malloc failed");
+      close(client_fd);
+      continue;
     }
-    close(client_fd);
+    *pclient = client_fd;
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, handle_client, pclient) != 0)
+    {
+      perror("pthread_create failed");
+      close(client_fd);
+      free(pclient);
+      continue;
+    }
+    pthread_detach(tid);
   }
   printf("server shutting down cleanly\n");
   close(socket_fd);
