@@ -10,8 +10,29 @@
 #include <errno.h>
 #include <ctype.h>
 #include <pthread.h>
+#include <sys/time.h>
+#include <time.h>
 
 #define port 8081
+
+typedef struct
+{
+  int fd;
+  char ip[INET_ADDRSTRLEN];
+}client_info_t;
+
+void log_request(const char *ip, const char *method, const char *path, int status)
+{
+  time_t now = time(NULL);
+  struct tm tm_info;
+  localtime_r(&now, &tm_info);
+
+  char time_buf[32];
+  strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S", &tm_info);
+
+  printf("[%s] %s \"%s %s\" %d\n", time_buf, ip, method, path, status);
+  fflush(stdout);
+}
 
 ssize_t write_all(int fd, const void *buf, size_t len)
 {
@@ -106,7 +127,7 @@ const char *get_content_type(const char *path)
   return "application/octet-stream";
 }
 
-void serve_file(int client_fd, const char *path, int send_body)
+int serve_file(int client_fd, const char *path, int send_body)
 {
   char file_path[512];
   if (strcmp(path, "/") == 0)
@@ -126,7 +147,7 @@ void serve_file(int client_fd, const char *path, int send_body)
   if (file_fd < 0)
   {
     send_response(client_fd, "404 Not Found", "text/plain", "404 not found\n");
-    return;
+    return 404;
   }
 
   struct stat st;
@@ -134,7 +155,7 @@ void serve_file(int client_fd, const char *path, int send_body)
   {
     close(file_fd);
     send_response(client_fd, "404 Not Found", "text/plain", "404 not found\n");
-    return;
+    return 404;
   }
 
   char header[512];
@@ -152,20 +173,20 @@ void serve_file(int client_fd, const char *path, int send_body)
   {
     close(file_fd);
     fprintf(stderr, "Header buffer overflow\n");
-    return;
+    return 500;
   }
 
   if (write_all(client_fd, header, header_len) < 0)
   {
     perror("failed to write header");
     close(file_fd);
-    return;
+    return 200;
   }
 
   if (!send_body)
   {
     close(file_fd);
-    return;
+    return 200;
   }
 
   char file_buf[4096];
@@ -179,6 +200,7 @@ void serve_file(int client_fd, const char *path, int send_body)
     }
   }
   close(file_fd);
+  return 200;
 }
 
 static volatile sig_atomic_t keep_running = 1;
@@ -218,53 +240,74 @@ void url_decode(char *str)
 
 void *handle_client(void *arg)
 {
-  int client_fd = *(int *)arg;
-  free(arg);
+  client_info_t *info = (client_info_t *)arg;
+  int client_fd = info -> fd;
+  char client_ip[INET_ADDRSTRLEN];
+  strncpy(client_ip, info -> ip, sizeof(client_ip));
+  client_ip[sizeof(client_ip) - 1] = '\0';
+  free(info);
+
+  struct timeval timeout = {.tv_sec = 5, .tv_usec = 0};
+  setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+  
   printf("-- client accepted --\n");
   char buffer[4096];
   ssize_t bytes_read = read_request(client_fd, buffer, sizeof(buffer));
-  if (bytes_read > 0)
+  if (bytes_read <= 0)
   {
-    buffer[bytes_read] = '\0';
-    printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
-    char method[16];
-    char path[256];
-    char version[16];
-    
-    if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
+    if (bytes_read < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
     {
-      printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
+      log_request(client_ip, "-", "-", 408);
     }
-    else
-    {
-      fprintf(stderr, "malformed http request\n");
-      send_response(client_fd, "400 Bad Request", "text/plain", "Malformed request\n");
-      close(client_fd);
-      return NULL;
-    }
-    char *query = strchr(path, '?');
-    if (query != NULL)
-    {
-      *query = '\0';
-    }
-    url_decode(path);
-    int is_head = (strcmp(method, "HEAD") == 0);
-    if (strcmp(method, "GET") != 0 && !is_head)
-    {
-      fprintf(stderr, "method is not GET or HEAD\n");
-      send_response(client_fd, "405 Method Not Allowed", "text/plain", "only GET method is allowed\n");
-      close(client_fd);
-      return NULL;
-    }
-    if (strstr(path, "..") != NULL || path[0] != '/')
-    {
-      fprintf(stderr, "forbidden request\n");
-      send_response(client_fd, "403 Forbidden", "text/plain", "forbidden\n");
-      close(client_fd);
-      return NULL;
-    }
-    serve_file(client_fd, path, !is_head);
+    close(client_fd);
+    return NULL;
   }
+  buffer[bytes_read] = '\0';
+  printf("incoming request (%zd bytes)\n%s\n", bytes_read, buffer);
+  char method[16];
+  char path[256];
+  char version[16];
+  
+  if (sscanf(buffer, "%15s %255s %15s", method, path, version) == 3)
+  {
+    printf("method : %s\npath : %s\nversion : %s\n", method, path, version);
+  }
+  else
+  {
+    fprintf(stderr, "malformed http request\n");
+    send_response(client_fd, "400 Bad Request", "text/plain", "Malformed request\n");
+    log_request(client_ip, "-", "-", 400);
+    close(client_fd);
+    return NULL;
+  }
+
+  char *query = strchr(path, '?');
+  if (query != NULL)
+  {
+    *query = '\0';
+  }
+  url_decode(path);
+  
+  int is_head = (strcmp(method, "HEAD") == 0);
+  if (strcmp(method, "GET") != 0 && !is_head)
+  {
+    fprintf(stderr, "method is not GET or HEAD\n");
+    send_response(client_fd, "405 Method Not Allowed", "text/plain", "only GET method is allowed\n");
+    log_request(client_ip, method, path, 405);
+    close(client_fd);
+    return NULL;
+  }
+  if (strstr(path, "..") != NULL || path[0] != '/')
+  {
+    fprintf(stderr, "forbidden request\n");
+    send_response(client_fd, "403 Forbidden", "text/plain", "forbidden\n");
+    log_request(client_ip, method, path, 403);
+    close(client_fd);
+    return NULL;
+  }
+  int status = serve_file(client_fd, path, !is_head);
+  log_request(client_ip, method, path, status);
   close(client_fd);
   return NULL;
 }
@@ -318,7 +361,9 @@ int main()
 
   while (keep_running)
   {
-    int client_fd = accept(socket_fd, NULL, NULL);
+    struct sockaddr_in client_add;
+    socklen_t client_len = sizeof(client_add);
+    int client_fd = accept(socket_fd, (struct sockaddr *)&client_add, &client_len);
     if (client_fd < 0){
       if (errno == EINTR)
       {
@@ -328,21 +373,25 @@ int main()
       continue;
     }
 
-    int *pclient = malloc(sizeof(int));
-    if (pclient == NULL)
+    client_info_t *info = malloc(sizeof(client_info_t));
+    if (info == NULL)
     {
       perror("malloc failed");
       close(client_fd);
       continue;
     }
-    *pclient = client_fd;
-
+    info -> fd = client_fd;
+    if (inet_ntop(AF_INET, &client_add.sin_addr, info -> ip, sizeof(info -> ip)) == NULL)
+    {
+      strncpy(info -> ip, "unknown", sizeof(info -> ip));
+    }
+    
     pthread_t tid;
-    if (pthread_create(&tid, NULL, handle_client, pclient) != 0)
+    if (pthread_create(&tid, NULL, handle_client, info) != 0)
     {
       perror("pthread_create failed");
       close(client_fd);
-      free(pclient);
+      free(info);
       continue;
     }
     pthread_detach(tid);
