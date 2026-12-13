@@ -13,7 +13,8 @@
 #include <sys/time.h>
 #include <time.h>
 
-#define port 8081
+#define default_port 8081
+static const char *web_root = "public";
 
 typedef struct
 {
@@ -132,15 +133,15 @@ int serve_file(int client_fd, const char *path, int send_body)
   char file_path[512];
   if (strcmp(path, "/") == 0)
   {
-    snprintf(file_path, sizeof(file_path), "public/index.html");
+    snprintf(file_path, sizeof(file_path), "%s/index.html", web_root);
   }
   else if (strcmp(path, "/about") == 0)
   {
-    snprintf(file_path, sizeof(file_path), "public/about.html");
+    snprintf(file_path, sizeof(file_path), "%s/about.html", web_root);
   }
   else
   {
-    snprintf(file_path, sizeof(file_path), "public%s", path);
+    snprintf(file_path, sizeof(file_path), "%s%s", web_root, path);
   }
 
   int file_fd = open(file_path, O_RDONLY);
@@ -312,8 +313,25 @@ void *handle_client(void *arg)
   return NULL;
 }
 
-int main()
+int main(int argc, char *argv[])
 {
+  int server_port = default_port;
+  if (argc >= 2)
+  {
+    char *endptr;
+    long p = strtol(argv[1], &endptr, 10);
+    if(*endptr != '\0' || p < 1 || p > 65535)
+    {
+      fprintf(stderr, "Usage %s [port] [web_root]\n", argv[0]);
+      fprintf(stderr, "Error: port must be a number between 1 and 65535\n");
+      exit(EXIT_FAILURE);
+    }
+    server_port = (int)p;
+  }
+  if (argc >= 3)
+  {
+    web_root = argv[2];
+  }
   int socket_fd;
   struct sockaddr_in address = {0};
   int opt = 1;
@@ -331,7 +349,7 @@ int main()
   }
   address.sin_family = AF_INET;
   address.sin_addr.s_addr = INADDR_ANY;
-  address.sin_port = htons(port);
+  address.sin_port = htons(server_port);
   if (bind(socket_fd, (struct sockaddr *)&address, sizeof(address)) < 0)
   {
     perror("bind failed");
@@ -344,7 +362,7 @@ int main()
     close(socket_fd);
     exit(EXIT_FAILURE);
   }
-  printf("listening on http://127.0.0.1:%d\n", port);
+  printf("Serving '%s' on http://127.0.0.1:%d\n", web_root, server_port);
   printf("Press Ctrl+c to stop\n");
 
   signal(SIGPIPE, SIG_IGN);
